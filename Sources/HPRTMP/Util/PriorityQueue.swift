@@ -61,4 +61,10 @@ actor PriorityQueue {
   var pendingMessageCount: Int {
     highPriorityQueue.count + mediumPriorityQueue.count + lowPriorityQueue.count
   }
+
+  func flushAudio() {
+    highPriorityQueue.removeAll { $0.message.messageType == .audio }
+    mediumPriorityQueue.removeAll { $0.message.messageType == .audio }
+    lowPriorityQueue.removeAll { $0.message.messageType == .audio }
+  }
 }

@@ -64,4 +64,23 @@ final class WindowControlTests: XCTestCase {
     shouldWaitAcknowledgement = await windowControl.shouldWaitAcknowledgement
     XCTAssertFalse(shouldWaitAcknowledgement)
   }
+
+  func testPriorityQueueFlushAudioRemovesOnlyAudioMessages() async {
+    let queue = PriorityQueue()
+
+    await queue.enqueue(ChunkSizeMessage(size: 512), firstType: true)
+    await queue.enqueue(AudioMessage(msgStreamId: 1, data: Data([0xAF, 0x01]), timestamp: 10), firstType: false)
+    await queue.enqueue(VideoMessage(msgStreamId: 1, data: Data([0x17, 0x01]), timestamp: 10), firstType: false)
+    await queue.enqueue(AudioMessage(msgStreamId: 1, data: Data([0xAF, 0x01, 0x00]), timestamp: 20), firstType: false)
+
+    await queue.flushAudio()
+
+    let pendingMessageCount = await queue.pendingMessageCount
+    let firstMessage = await queue.dequeue()?.message
+    let secondMessage = await queue.dequeue()?.message
+
+    XCTAssertEqual(pendingMessageCount, 2)
+    XCTAssertTrue(firstMessage is ChunkSizeMessage)
+    XCTAssertTrue(secondMessage is VideoMessage)
+  }
 }
