@@ -253,8 +253,8 @@ extension RTMPSocket {
     await messagePriorityQueue.enqueue(message, firstType: firstType)
   }
 
-  public func flushAudio() async {
-    await messagePriorityQueue.flushAudio()
+  public func flush() async {
+    await messagePriorityQueue.flush()
   }
   
   private func receiveData() async throws -> Data {

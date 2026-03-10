@@ -101,9 +101,9 @@ public actor RTMPPublishSession {
     await socket.send(message: message, firstType: false)
   }
 
-  public func flushAudio() async {
+  public func flush() async {
     guard socket != nil else { return }
-    await socket.flushAudio()
+    await socket.flush()
   }
   
   public func invalidate() async {
