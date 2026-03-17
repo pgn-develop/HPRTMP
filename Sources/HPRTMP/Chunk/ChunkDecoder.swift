@@ -87,7 +87,9 @@ actor ChunkDecoder {
     // Update message data length and remaining data length maps
     if messageLength <= maxChunkSize {
       messageDataLengthMap[basicHeader.streamId] = messageLength
+      remainDataLengthMap.removeValue(forKey: basicHeader.streamId)
     } else {
+      messageDataLengthMap.removeValue(forKey: basicHeader.streamId)
       remainDataLengthMap[basicHeader.streamId] = messageLength - maxChunkSize
     }
     
@@ -144,6 +146,7 @@ actor ChunkDecoder {
       let messageStreamId = Data(data[7...10]).uint32
       
       if timestamp == maxTimestamp {
+        guard data.count >= 15 else { return (nil,0) }
         let extendTimestamp = Data(data[11...14].reversed()).uint32
         return (MessageHeaderType0(timestamp: extendTimestamp, messageLength: Int(messageLength), type: messageType, messageStreamId: Int(messageStreamId)), 15)
       }

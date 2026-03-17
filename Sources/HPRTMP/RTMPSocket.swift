@@ -102,9 +102,9 @@ public actor RTMPSocket {
     }
   }
   
-  private func sendAcknowledgementMessage(sequence: UInt32) async {
+  private func sendAcknowledgementMessage(sequence: UInt64) async {
     guard status == .connected else { return }
-    await self.send(message: AcknowledgementMessage(sequence: UInt32(sequence)), firstType: true)
+    await self.send(message: AcknowledgementMessage(sequence: UInt32(truncatingIfNeeded: sequence)), firstType: true)
   }
   
   
@@ -296,10 +296,13 @@ extension RTMPSocket {
   }
   
   private func decode(data: Data) async {
-    guard let message = await decoder.decode() else {
+    let (message, consumedSize) = await decoder.decode()
+    guard consumedSize > 0 else {
       logger.info("[HPRTMP] decode message need more data. \(data)")
       return
     }
+    
+    guard let message else { return }
     
     switch message {
     case let windowAckMessage as WindowAckMessage:
