@@ -53,7 +53,7 @@ class MessageDecoderTests: XCTestCase {
     let messageHeader2 = MessageHeaderType3()
     var payload2 = Data()
     (0..<128).forEach { _ in
-      payload2.write(UInt8(1))
+      payload2.write(UInt8(2))
     }
     let secondChunk = Chunk(chunkHeader: ChunkHeader(basicHeader: basicHeader2, messageHeader: messageHeader2), chunkData: payload2)
     
@@ -61,7 +61,7 @@ class MessageDecoderTests: XCTestCase {
     let messageHeader3 = MessageHeaderType3()
     var payload3 = Data()
     (0..<51).forEach { _ in
-      payload3.write(UInt8(1))
+      payload3.write(UInt8(3))
     }
     let chunk3 = Chunk(chunkHeader: ChunkHeader(basicHeader: basicHeader3, messageHeader: messageHeader3), chunkData: payload3)
     
@@ -75,6 +75,7 @@ class MessageDecoderTests: XCTestCase {
     XCTAssertTrue(message is AudioMessage)
     let audioMessage = message as? AudioMessage
     XCTAssertEqual(audioMessage?.data.count, 307)
+    XCTAssertEqual(audioMessage?.data, payload + payload2 + payload3)
     XCTAssertEqual(audioMessage?.timestamp, 100)
     XCTAssertEqual(audioMessage?.msgStreamId, 15)
     
@@ -100,6 +101,69 @@ class MessageDecoderTests: XCTestCase {
     
     XCTAssertNil(message)
     XCTAssertEqual(chunkSize, 0)
+  }
+  
+  func testDecodeMessage_Type2UsesCurrentPayload() async {
+    let decoder = MessageDecoder()
+    
+    let firstHeader = MessageHeaderType0(timestamp: 100, messageLength: 4, type: .audio, messageStreamId: 15)
+    let firstChunk = Chunk(chunkHeader: ChunkHeader(basicHeader: BasicHeader(streamId: 10, type: .type0), messageHeader: firstHeader),
+                           chunkData: Data([1, 2, 3, 4]))
+    let _ = await decoder.decodeMessage(data: firstChunk.encode())
+    
+    let secondHeader = MessageHeaderType2(timestampDelta: 50)
+    let secondPayload = Data([9, 8, 7, 6])
+    let secondChunk = Chunk(chunkHeader: ChunkHeader(basicHeader: BasicHeader(streamId: 10, type: .type2), messageHeader: secondHeader),
+                            chunkData: secondPayload)
+    
+    let (message, chunkSize) = await decoder.decodeMessage(data: secondChunk.encode())
+    
+    XCTAssertNotNil(message)
+    XCTAssertEqual(chunkSize, secondChunk.encode().count)
+    XCTAssertTrue(message is AudioMessage)
+    let audioMessage = message as? AudioMessage
+    XCTAssertEqual(audioMessage?.data, secondPayload)
+    XCTAssertEqual(audioMessage?.timestamp, 150)
+    XCTAssertEqual(audioMessage?.msgStreamId, 15)
+  }
+  
+  func testDecodeReleasesDecodingStateWhenDataIsIncomplete() async {
+    let decoder = MessageDecoder()
+    
+    let basicHeader = BasicHeader(streamId: 10, type: .type0)
+    let targetMessageHeader = MessageHeaderType0(timestamp: 100, messageLength: 9, type: .audio, messageStreamId: 15)
+    var payload = Data()
+    payload.writeU24(1, bigEndian: true)
+    payload.writeU24(1, bigEndian: true)
+    payload.writeU24(1, bigEndian: true)
+    let targetChunk = Chunk(chunkHeader: ChunkHeader(basicHeader: basicHeader, messageHeader: targetMessageHeader), chunkData: payload)
+    let partialData = targetChunk.encode().dropLast()
+    
+    await decoder.append(Data(partialData))
+    let (message, consumedSize) = await decoder.decode()
+    let isDecoding = await decoder.isDecoding
+    
+    XCTAssertNil(message)
+    XCTAssertEqual(consumedSize, 0)
+    XCTAssertFalse(isDecoding)
+  }
+  
+  func testDecodeConsumesUnsupportedMessages() async {
+    let decoder = MessageDecoder()
+    
+    let basicHeader = BasicHeader(streamId: 10, type: .type0)
+    let targetMessageHeader = MessageHeaderType0(timestamp: 100, messageLength: 1, type: .aggreate, messageStreamId: 15)
+    let chunk = Chunk(chunkHeader: ChunkHeader(basicHeader: basicHeader, messageHeader: targetMessageHeader), chunkData: Data([0x00]))
+    
+    await decoder.append(chunk.encode())
+    let (message, consumedSize) = await decoder.decode()
+    let remainDataCount = await decoder.remainDataCount
+    let isDecoding = await decoder.isDecoding
+    
+    XCTAssertNil(message)
+    XCTAssertEqual(consumedSize, chunk.encode().count)
+    XCTAssertEqual(remainDataCount, 0)
+    XCTAssertFalse(isDecoding)
   }
   
   

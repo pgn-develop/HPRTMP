@@ -5,7 +5,7 @@ import XCTest
 final class WindowControlTests: XCTestCase {
       
   func testAddInBytesCount() async {
-    var inbytesCount: UInt32 = 0
+    var inbytesCount: UInt64 = 0
     let windowControl = WindowControl()
     
     await windowControl.setWindowSize(250000)
@@ -63,6 +63,27 @@ final class WindowControlTests: XCTestCase {
     await windowControl.updateReceivedAcknowledgement(250000)
     shouldWaitAcknowledgement = await windowControl.shouldWaitAcknowledgement
     XCTAssertFalse(shouldWaitAcknowledgement)
+  }
+  
+  func testByteCountersDoNotOverflowPastUInt32Max() async {
+    let windowControl = WindowControl()
+    
+    await windowControl.setWindowSize(1_000_000)
+    await windowControl.addOutBytesCount(UInt32.max)
+    await windowControl.addOutBytesCount(10)
+    
+    let count = await windowControl.totalOutBytesCount
+    XCTAssertEqual(count, UInt64(UInt32.max) + 10)
+  }
+  
+  func testAcknowledgementWrapAccumulatesAcrossUInt32Boundary() async {
+    let windowControl = WindowControl()
+    
+    await windowControl.updateReceivedAcknowledgement(UInt32.max - 50)
+    await windowControl.updateReceivedAcknowledgement(25)
+    
+    let ack = await windowControl.receivedAcknowledgement
+    XCTAssertEqual(ack, UInt64(UInt32.max) + 26)
   }
 
   func testPriorityQueueFlushRemovesAudioAndVideoMessages() async {

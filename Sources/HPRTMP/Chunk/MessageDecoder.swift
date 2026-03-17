@@ -2,6 +2,14 @@ import Foundation
 import os
 
 actor MessageDecoder {
+  private struct ChunkStreamContext {
+    let messageLength: Int
+    let messageType: MessageType
+    let messageStreamId: Int
+    let timestamp: UInt32
+    let timestampDelta: UInt32
+  }
+
   private var data = Data()
   
   private let chunkDecoder = ChunkDecoder()
@@ -12,8 +20,7 @@ actor MessageDecoder {
   
   private let logger = Logger(subsystem: "HPRTMP", category: "MessageDecoder")
   
-  // for header type2 decode
-  private var lastChunk: Chunk?
+  private var chunkStreamContexts: [UInt16: ChunkStreamContext] = [:]
   
   func setMaxChunkSize(maxChunkSize: Int) async {
     self.maxChunkSize = maxChunkSize
@@ -28,21 +35,26 @@ actor MessageDecoder {
     data.count
   }
   
-  func decode() async -> RTMPMessage? {
-    guard !isDecoding else { return nil }
+  func decode() async -> (RTMPMessage?, Int) {
+    guard !isDecoding else { return (nil, 0) }
     logger.debug("decode message start")
     isDecoding = true
+    defer {
+      isDecoding = false
+    }
+
     let (message,size) = await decodeMessage(data: data)
-    guard let message else { return nil }
+    guard size > 0 else { return (nil, 0) }
     data.removeFirst(size)
-    isDecoding = false
     logger.debug("MessageDecoder remain data count: \(self.data.count)")
-    return message
+    return (message, size)
   }
   
-  func reset() {
+  func reset() async {
     data = Data()
     isDecoding = false
+    chunkStreamContexts.removeAll()
+    await chunkDecoder.reset()
   }
   
   func createMessage(chunkStreamId: UInt16, msgStreamId: Int, messageType: MessageType, timestamp: UInt32, chunkPayload: Data) -> RTMPMessage? {
@@ -109,156 +121,77 @@ actor MessageDecoder {
       return (nil,0)
     }
     
-    if let messageHeaderType0 = firstChunk.chunkHeader.messageHeader as? MessageHeaderType0 {
-      previousChunkMessageId = messageHeaderType0.messageStreamId
-      lastChunk = firstChunk
-      return await handleMessageHeaderType0(firstChunk: firstChunk, chunkSize: chunkSize, messageHeaderType0: messageHeaderType0, data: data)
+    let streamId = firstChunk.chunkHeader.basicHeader.streamId
+    guard let context = buildContext(streamId: streamId, messageHeader: firstChunk.chunkHeader.messageHeader) else {
+      return (nil, 0)
     }
+    chunkStreamContexts[streamId] = context
     
-    if let messageHeaderType1 = firstChunk.chunkHeader.messageHeader as? MessageHeaderType1 {
-      let (message,size) = await handleMessageHeaderType1(firstChunk: firstChunk, chunkSize: chunkSize, messageHeaderType1: messageHeaderType1)
-      lastChunk = firstChunk
-      previousChunkMessageId = message?.msgStreamId
-      return (message,size)
-    }
-    
-    if let messageHeaderType2 = firstChunk.chunkHeader.messageHeader as? MessageHeaderType2 {
-        let (message,size) = await handleMessageHeaderType2(firstChunk: firstChunk, chunkSize: chunkSize, messageHeaderType2: messageHeaderType2)
-        previousChunkMessageId = message?.msgStreamId
-        return (message,size)
-    }
-
-    return (nil,0)
+    return await buildMessage(firstChunk: firstChunk, chunkSize: chunkSize, data: data, context: context)
   }
   
-  private func handleMessageHeaderType2(firstChunk: Chunk, chunkSize: Int, messageHeaderType2: MessageHeaderType2) async -> (RTMPMessage?,Int) {
-    guard let lastChunk = lastChunk else {
-      return (nil,0)
-    }
-    
-    var chunkStreamId: UInt16 = 0
-    var messageLength: Int = 0
-    var msgStreamId: Int = 0
-    var messageType: MessageType!
-    let timestamp = messageHeaderType2.timestampDelta
-    
-    if let lastMessageHeader = lastChunk.chunkHeader.messageHeader as? MessageHeaderType0 {
-      chunkStreamId = lastChunk.chunkHeader.basicHeader.streamId
-      messageLength = lastMessageHeader.messageLength
-      msgStreamId = lastMessageHeader.messageStreamId
-      messageType = lastMessageHeader.type
-    }
-    
-    if let lastMessageHeader = lastChunk.chunkHeader.messageHeader as? MessageHeaderType1 {
-      chunkStreamId = lastChunk.chunkHeader.basicHeader.streamId
-      messageLength = lastMessageHeader.messageLength
-      msgStreamId = previousChunkMessageId!
-      messageType = lastMessageHeader.type
-    }
-    
-    // one chunk = one message
-    if messageLength <= maxChunkSize {
-      let message = createMessage(chunkStreamId: chunkStreamId,
-                                  msgStreamId: msgStreamId,
-                                  messageType: messageType,
-                                  timestamp: timestamp,
-                                  chunkPayload: lastChunk.chunkData)
-      return (message,chunkSize)
-    }
-    
-    // has multiple chunks
-    var remainPayloadSize = messageLength - maxChunkSize
-    var totalPayload = lastChunk.chunkData
-    var allChunkSize = chunkSize
-    while remainPayloadSize > 0 {
-      let (chunk, chunkSize) = await chunkDecoder.decodeChunk(data: data.advanced(by: allChunkSize))
-      guard let chunk else { return (nil,0) }
-      remainPayloadSize -= chunk.chunkData.count
-      totalPayload.append(chunk.chunkData)
-      allChunkSize += chunkSize
-    }
-    
-    let message = createMessage(chunkStreamId: firstChunk.chunkHeader.basicHeader.streamId,
-                                msgStreamId: msgStreamId,
-                                messageType: messageType,
-                                timestamp: timestamp,
-                                chunkPayload: totalPayload)
-    return (message,allChunkSize)
-  }
-  
-  
-  private func handleMessageHeaderType0(firstChunk: Chunk, chunkSize: Int, messageHeaderType0: MessageHeaderType0, data: Data) async -> (RTMPMessage?,Int) {
-    let messageLength = messageHeaderType0.messageLength
-    // one chunk = one message
-    if messageLength <= maxChunkSize {
-      let message = createMessage(chunkStreamId: firstChunk.chunkHeader.basicHeader.streamId,
-                                  msgStreamId: messageHeaderType0.messageStreamId,
-                                  messageType: messageHeaderType0.type,
-                                  timestamp: messageHeaderType0.timestamp,
-                                  chunkPayload: firstChunk.chunkData)
-      return (message,chunkSize)
-    }
-    
-    // has multiple chunks
-    var remainPayloadSize = messageLength - maxChunkSize
-    var totalPayload = firstChunk.chunkData
-    var allChunkSize = chunkSize
-    while remainPayloadSize > 0 {
-      let (chunk, chunkSize) = await chunkDecoder.decodeChunk(data: data.advanced(by: chunkSize))
-      guard let chunk else { return (nil,0) }
-      
-      // same stream id chunk
-      guard chunk.chunkHeader.basicHeader.streamId == firstChunk.chunkHeader.basicHeader.streamId else {
-        continue
-      }
-      totalPayload.append(chunk.chunkData)
-      allChunkSize += chunkSize
-      remainPayloadSize -= chunk.chunkData.count
-    }
-    let message = createMessage(chunkStreamId: firstChunk.chunkHeader.basicHeader.streamId,
-                                msgStreamId: messageHeaderType0.messageStreamId,
+  private func buildContext(streamId: UInt16, messageHeader: MessageHeader) -> ChunkStreamContext? {
+    switch messageHeader {
+    case let messageHeaderType0 as MessageHeaderType0:
+      return ChunkStreamContext(messageLength: messageHeaderType0.messageLength,
                                 messageType: messageHeaderType0.type,
+                                messageStreamId: messageHeaderType0.messageStreamId,
                                 timestamp: messageHeaderType0.timestamp,
-                                chunkPayload: totalPayload)
-    return (message, allChunkSize)
+                                timestampDelta: 0)
+    case let messageHeaderType1 as MessageHeaderType1:
+      guard let previousContext = chunkStreamContexts[streamId] else { return nil }
+      return ChunkStreamContext(messageLength: messageHeaderType1.messageLength,
+                                messageType: messageHeaderType1.type,
+                                messageStreamId: previousContext.messageStreamId,
+                                timestamp: previousContext.timestamp &+ messageHeaderType1.timestampDelta,
+                                timestampDelta: messageHeaderType1.timestampDelta)
+    case let messageHeaderType2 as MessageHeaderType2:
+      guard let previousContext = chunkStreamContexts[streamId] else { return nil }
+      return ChunkStreamContext(messageLength: previousContext.messageLength,
+                                messageType: previousContext.messageType,
+                                messageStreamId: previousContext.messageStreamId,
+                                timestamp: previousContext.timestamp &+ messageHeaderType2.timestampDelta,
+                                timestampDelta: messageHeaderType2.timestampDelta)
+    case is MessageHeaderType3:
+      guard let previousContext = chunkStreamContexts[streamId] else { return nil }
+      return ChunkStreamContext(messageLength: previousContext.messageLength,
+                                messageType: previousContext.messageType,
+                                messageStreamId: previousContext.messageStreamId,
+                                timestamp: previousContext.timestamp &+ previousContext.timestampDelta,
+                                timestampDelta: previousContext.timestampDelta)
+    default:
+      return nil
+    }
   }
   
-  private var previousChunkMessageId: Int?
-  
-  private func handleMessageHeaderType1(firstChunk: Chunk, chunkSize: Int, messageHeaderType1: MessageHeaderType1) async -> (RTMPMessage?,Int) {
-    guard let previousChunkMessageId = previousChunkMessageId else { return (nil,0) }
-
-    let messageLength = messageHeaderType1.messageLength
-
-    // one chunk = one message
-    if messageLength <= maxChunkSize {
+  private func buildMessage(firstChunk: Chunk, chunkSize: Int, data: Data, context: ChunkStreamContext) async -> (RTMPMessage?, Int) {
+    if context.messageLength <= maxChunkSize {
       let message = createMessage(chunkStreamId: firstChunk.chunkHeader.basicHeader.streamId,
-                                  msgStreamId: previousChunkMessageId,
-                                  messageType: messageHeaderType1.type,
-                                  timestamp: messageHeaderType1.timestampDelta,
+                                  msgStreamId: context.messageStreamId,
+                                  messageType: context.messageType,
+                                  timestamp: context.timestamp,
                                   chunkPayload: firstChunk.chunkData)
-      return (message,chunkSize)
+      return (message, chunkSize)
     }
     
-    var remainPayloadSize = messageLength - maxChunkSize
+    var remainPayloadSize = context.messageLength - firstChunk.chunkData.count
     var totalPayload = firstChunk.chunkData
     var allChunkSize = chunkSize
     while remainPayloadSize > 0 {
-      let (chunk, chunkSize) = await chunkDecoder.decodeChunk(data: data.advanced(by: chunkSize))
-      guard let chunk else { return (nil,0) }
-      
-      // same stream id chunk
+      let (chunk, nextChunkSize) = await chunkDecoder.decodeChunk(data: data.advanced(by: allChunkSize))
+      guard let chunk else { return (nil, 0) }
       guard chunk.chunkHeader.basicHeader.streamId == firstChunk.chunkHeader.basicHeader.streamId else {
-        continue
+        return (nil, 0)
       }
       totalPayload.append(chunk.chunkData)
-      allChunkSize += chunkSize
+      allChunkSize += nextChunkSize
       remainPayloadSize -= chunk.chunkData.count
     }
+    
     let message = createMessage(chunkStreamId: firstChunk.chunkHeader.basicHeader.streamId,
-                                msgStreamId: previousChunkMessageId,
-                                messageType: messageHeaderType1.type,
-                                timestamp: messageHeaderType1.timestampDelta,
+                                msgStreamId: context.messageStreamId,
+                                messageType: context.messageType,
+                                timestamp: context.timestamp,
                                 chunkPayload: totalPayload)
     return (message, allChunkSize)
   }
