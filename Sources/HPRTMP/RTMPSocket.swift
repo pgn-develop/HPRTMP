@@ -165,15 +165,16 @@ extension RTMPSocket {
   private func startSendMessages() {
     let task = Task {
       while !Task.isCancelled {
+        if await windowControl.shouldWaitAcknowledgement {
+          logger.info("[HPRTMP] Window size reached, waiting for acknowledgement...")
+          try? await Task.sleep(nanoseconds:  UInt64(10 * 1000 * 1000))
+          continue
+        }
+
         guard let messageContainer = await messagePriorityQueue.dequeue() else { break }
 
         let message = messageContainer.message
         let isFirstType = messageContainer.isFirstType
-        // windows sizeが超えた場合acknowledgementまち
-        if await windowControl.shouldWaitAcknowledgement {
-          logger.info("[HPRTMP] Window size reached, waiting for acknowledgement...")
-          continue
-        }
         
         logger.debug("send message start: \(type(of: message))")
         
@@ -250,6 +251,10 @@ extension RTMPSocket {
   }
   func send(message: RTMPMessage, firstType: Bool) async {
     await messagePriorityQueue.enqueue(message, firstType: firstType)
+  }
+
+  public func flush() async {
+    await messagePriorityQueue.flush()
   }
   
   private func receiveData() async throws -> Data {

@@ -100,6 +100,11 @@ public actor RTMPPublishSession {
     let message = AudioMessage(msgStreamId: connectId, data: data, timestamp: delta)
     await socket.send(message: message, firstType: false)
   }
+
+  public func flush() async {
+    guard socket != nil else { return }
+    await socket.flush()
+  }
   
   public func invalidate() async {
     // send closeStream
@@ -209,4 +214,3 @@ extension RTMPPublishSession: RTMPSocketDelegate {
     }
   }
 }
-
